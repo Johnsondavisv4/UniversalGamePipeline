@@ -37,6 +37,8 @@ desktop.ini
 !.env.example
 
 /storage/ContentStore/
+/storage/Games/
+/storage/Builds/
 /output/
 /Releases/
 /Backups/

@@ -12,11 +12,12 @@ El flujo completo que queremos construir es:
 
 1. Recibir la carpeta original del juego y sus metadatos básicos.
 2. Analizar los archivos y dividir su contenido en bloques.
-3. Comprimir los bloques mediante una estrategia automática.
-4. Guardar los bloques y crear un manifiesto que describa cómo reconstruir cada archivo.
-5. Generar un paquete **Standalone completo** para esa versión.
-6. En una fase posterior, incluir ese paquete en un `Setup.exe` que instale y reconstruya el juego.
-7. Generar un desinstalador personalizado que retire los archivos y elementos creados por la instalación.
+3. Calcular el hash de cada bloque original y detectar bloques duplicados.
+4. Comprimir los bloques nuevos mediante una estrategia automática.
+5. Guardar los bloques y crear un manifiesto que describa cómo reconstruir cada archivo.
+6. Generar un paquete **Standalone completo** para esa versión.
+7. En una fase posterior, incluir ese paquete en un `Setup.exe` que instale y reconstruya el juego.
+8. Generar un desinstalador personalizado que retire los archivos y elementos creados por la instalación.
 
 La meta es ofrecer una experiencia de instalación offline, sin exigir un launcher ni una conexión a Internet.
 
@@ -52,6 +53,8 @@ Por ahora no se desarrollarán:
 
 Cada versión publicada deberá ser un paquete completo. No será necesario instalar una versión anterior para instalar otra.
 
+> **Aclaración sobre DRM:** El Pipeline no elimina ni evade DRM. Procesa juegos que ya están libres de DRM o cuyo empaquetado y distribución están autorizados.
+
 ## 3. Arquitectura general
 
 El proyecto se divide en dos grandes etapas: **preparación del paquete** e **instalación del juego**.
@@ -69,12 +72,16 @@ Carpeta original del juego
    (división en bloques)
           |
           v
-  Compression Engine
- (compresión sin pérdida)
-          |
-          v
       Hash Engine
  (identidad e integridad)
+          |
+          v
+  Deduplication Engine
+(detección de duplicados)
+          |
+          v
+  Compression Engine
+ (compresión sin pérdida)
           |
           v
       Content Store
@@ -125,6 +132,7 @@ Debe registrar, como mínimo:
 - Ruta relativa del archivo.
 - Tamaño original.
 - Tipo de entrada (archivo o directorio).
+- Atributos y marcas de tiempo, cuando sea necesario para reconstruir la estructura fielmente.
 - Metadatos necesarios para reconstruir la estructura.
 - Hash del archivo para verificar el resultado.
 
@@ -138,9 +146,31 @@ La estrategia inicial que se evaluará es **FastCDC (Content-Defined Chunking)**
 
 Estos valores no son una exigencia para cada juego ni una configuración que el usuario deba ajustar. Se validarán mediante pruebas con distintos tipos de contenido.
 
-### 4.3. Compression Engine
+### 4.3. Hash Engine e integridad
 
-Comprime cada bloque sin pérdida. La instalación deberá poder recuperar exactamente los bytes originales.
+Se utilizará SHA-256 para identificar el contenido original de los bloques **antes de comprimirlos** y verificar archivos reconstruidos.
+
+Calcular el hash sobre los bytes originales permite reconocer bloques idénticos independientemente del algoritmo de compresión utilizado.
+
+El sistema deberá detectar:
+
+- Bloques repetidos.
+- Datos incompletos.
+- Bloques dañados o alterados.
+- Archivos reconstruidos que no coincidan con el original.
+
+La verificación final será obligatoria: la reconstrucción deberá producir archivos idénticos byte por byte a los de origen.
+
+### 4.4. Deduplication Engine
+
+Compara el hash original de cada bloque contra los bloques ya registrados en el almacén interno para evitar almacenar y recomprimir datos idénticos.
+
+- Si el bloque ya existe en el `ContentStore`, se reutiliza su referencia.
+- Si es nuevo, pasa al `Compression Engine` antes de almacenarse.
+
+### 4.5. Compression Engine
+
+Comprime cada bloque nuevo sin pérdida. La instalación deberá poder recuperar exactamente los bytes originales.
 
 Algoritmos candidatos para las primeras pruebas:
 
@@ -154,28 +184,15 @@ La selección automática deberá considerar el tamaño resultante y el coste de
 
 Cada bloque almacenará los metadatos necesarios para identificar su método de compresión y poder descomprimirlo posteriormente.
 
-### 4.4. Hash Engine e integridad
+### 4.6. Content Store
 
-Se utilizará SHA-256 para identificar el contenido original de los bloques y verificar archivos reconstruidos.
-
-El sistema deberá detectar:
-
-- Bloques repetidos.
-- Datos incompletos.
-- Bloques dañados o alterados.
-- Archivos reconstruidos que no coincidan con el original.
-
-La verificación final será obligatoria: la reconstrucción deberá producir archivos idénticos byte por byte a los de origen.
-
-### 4.5. Content Store
-
-Es el almacén interno de bloques procesados. Los bloques idénticos podrán compartirse entre distintas versiones o juegos, siempre que coincidan sus datos y se pueda reutilizar de forma segura la representación almacenada.
+Es el almacén interno de bloques procesados (ubicado en `storage/ContentStore/`). Los bloques idénticos podrán compartirse entre distintas versiones o juegos, siempre que coincidan sus hashes originales y se pueda reutilizar de forma segura la representación almacenada.
 
 Esto evita duplicar innecesariamente los mismos datos dentro del repositorio de trabajo.
 
 **Importante:** que el repositorio interno comparta bloques no significa que los paquetes publicados dependan unos de otros. Cada paquete Standalone deberá incluir todos los bloques que necesita para reconstruir su propia versión.
 
-### 4.6. Manifest Manager
+### 4.7. Manifest Manager
 
 Genera un manifiesto por juego y versión. El manifiesto describe cómo reconstruir todos los archivos a partir de los bloques.
 
@@ -184,6 +201,7 @@ Deberá incluir, como mínimo:
 - Identificador del juego y versión.
 - Rutas relativas de los archivos.
 - Tamaños originales.
+- Atributos y marcas de tiempo de los archivos, cuando sea necesario.
 - Hashes de los archivos.
 - Lista ordenada de bloques que forma cada archivo.
 - Tamaño original y método de compresión de cada bloque, cuando corresponda.
@@ -191,7 +209,7 @@ Deberá incluir, como mínimo:
 
 El manifiesto no contendrá rutas absolutas del equipo del desarrollador. Las rutas del juego se conservarán de forma relativa para permitir instalarlo en distintas ubicaciones.
 
-### 4.7. Package Builder
+### 4.8. Package Builder
 
 Construye un paquete completo para una versión concreta.
 
@@ -208,22 +226,29 @@ El formato y la extensión definitivos del paquete se decidirán durante el desa
 
 Cada versión se procesa como una compilación completa e independiente.
 
+El Content Store es interno, mientras que cada paquete publicado es independiente.
+
 Ejemplo conceptual:
 
 ```text
+storage/
+├── ContentStore/
+│   ├── Block_A
+│   ├── Block_B
+│   ├── Block_C
+│   └── Block_D
+├── Games/
+└── Builds/
+
 Releases/
-└── NombreDelJuego/
-    ├── 1.0.0/
-    │   └── paquete-completo
-    ├── 1.1.0/
-    │   └── paquete-completo
-    └── 1.2.0/
-        └── paquete-completo
+├── Game_v1.0.pkg
+├── Game_v1.1.pkg
+└── Game_v1.2.pkg
 ```
 
-Las versiones anteriores no serán necesarias para instalar una versión nueva. No se generarán cadenas de parches ni paquetes Delta en el alcance actual.
+El almacén puede reutilizar bloques entre versiones para ahorrar espacio durante la preparación, pero cada paquete contiene todos los bloques necesarios para reconstruir su propia versión.
 
-El repositorio interno puede reutilizar bloques para ahorrar espacio de almacenamiento durante la preparación, pero cada publicación completa será autocontenida.
+Así se mantiene la eficiencia de almacenamiento sin perder la independencia de los instaladores. Las versiones anteriores no serán necesarias para instalar una versión nueva y no se generarán cadenas de parches ni paquetes Delta en el alcance actual.
 
 ## 6. Instalador de Windows (fase posterior)
 
@@ -237,7 +262,7 @@ El instalador deberá:
 2. Permitir seleccionar la carpeta de destino.
 3. Comprobar que los datos del paquete estén disponibles y sean válidos.
 4. Leer el manifiesto.
-5. Descomprimir los bloques y reconstruir los archivos y directorios originales.
+5. Descomprimir los bloques y reconstruir los archivos y directorios originales (validando que ninguna ruta malformada permita escribir fuera de la carpeta de destino, y restaurando atributos y marcas de tiempo cuando sea necesario).
 6. Verificar los archivos reconstruidos mediante sus hashes.
 7. Crear los accesos directos solicitados.
 8. Instalar dependencias únicamente cuando estén declaradas y se haya definido cómo obtenerlas o incluirlas offline.
@@ -307,7 +332,7 @@ La estructura puede evolucionar durante el desarrollo, pero se propone comenzar 
 ```text
 UniversalGamePipeline/
 ├── global.json
-├── UniversalGamePipeline.sln
+├── UniversalGamePipeline.slnx
 ├── README.md
 │
 ├── src/
@@ -329,7 +354,7 @@ UniversalGamePipeline/
 │   ├── Pipeline.Packaging.Tests/
 │   └── Pipeline.Reconstruction.Tests/
 │
-├── workspace/
+├── storage/
 │   ├── ContentStore/
 │   ├── Games/
 │   └── Builds/
@@ -352,18 +377,18 @@ La solución empezará con una interfaz de línea de comandos para facilitar la 
 - Implementar y probar el Chunk Engine.
 - Comprobar que los bloques permiten reconstruir archivos de distintos tamaños.
 
-### Fase 3 — Compresión
+### Fase 3 — Identidad y deduplicación
+
+- Incorporar SHA-256 sobre el contenido original de los bloques.
+- Implementar deduplicación previa a la compresión.
+
+### Fase 4 — Compresión y almacenamiento
 
 - Integrar Zstandard y LZMA2.
 - Añadir almacenamiento sin compresión cuando sea más conveniente.
 - Medir tamaño, velocidad, memoria y tiempo de extracción.
 - Implementar la selección automática con resultados medibles.
-
-### Fase 4 — Identidad y almacenamiento
-
-- Incorporar SHA-256.
-- Implementar deduplicación.
-- Construir el Content Store y sus referencias.
+- Construir el Content Store y sus referencias en `storage/ContentStore/`.
 
 ### Fase 5 — Manifiestos y paquetes completos
 
@@ -394,6 +419,8 @@ El Pipeline no se considerará fiable hasta que cumpla estos criterios:
 - Detecta y reutiliza bloques idénticos en su repositorio interno.
 - Puede reconstruir todos los archivos y directorios desde un paquete publicado.
 - Los hashes de los archivos reconstruidos coinciden con los originales.
+- La reconstrucción bloquea rutas malformadas que intenten escribir archivos fuera de la carpeta de instalación (*path traversal*).
+- Preserva atributos y marcas de tiempo de los archivos cuando es necesario.
 - Detecta paquetes incompletos, dañados o incompatibles.
 - La instalación futura funciona offline con los datos distribuidos.
 - El desinstalador futuro elimina únicamente los elementos pertenecientes a esa instalación.
@@ -402,16 +429,19 @@ Los resultados de compresión se medirán con juegos reales. No se garantizará 
 
 ## 13. Estado actual
 
-- [x] Visual Studio Community 2026 instalado.
-- [x] SDK .NET 10 instalado.
-- [ ] Solución y configuración del SDK verificadas.
-- [ ] Estructura modular del código creada.
-- [ ] Chunk Engine implementado.
-- [ ] Compression Engine implementado.
-- [ ] Content Store y manifiestos implementados.
-- [ ] Package Builder implementado.
-- [ ] Reconstrucción y verificación validadas.
-- [ ] Instalador y desinstalador desarrollados.
+| Tarea | Estado |
+|---|---|
+| Visual Studio instalado | Completo |
+| .NET 10 instalado | Completo |
+| `global.json` configurado | Completo |
+| Solución .NET creada | Completo |
+| Estructura inicial de módulos | Completo |
+| `.gitignore` creado | Completo |
+| Compilación inicial correcta | Completo |
+| Chunk Engine | Pendiente |
+| Compression Engine | Pendiente |
+| Content Store | Pendiente |
+| Package Builder | Pendiente |
 
 ---
 
